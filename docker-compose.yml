@@ -1,0 +1,60 @@
+name: tsuzuri
+
+services:
+  db:
+    image: postgres:17.12-alpine
+    environment:
+      POSTGRES_USER: tsuzuri
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tsuzuri}
+      POSTGRES_DB: tsuzuri
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5436:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tsuzuri -d tsuzuri"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:v1.33
+    ports:
+      - "127.0.0.1:8026:8025"
+      - "127.0.0.1:1026:1025"
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgresql+psycopg://tsuzuri:${POSTGRES_PASSWORD:-tsuzuri}@db:5432/tsuzuri
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      MAIL_FROM: ${MAIL_FROM:-Tsuzuri <noreply@example.com>}
+      BOOKING_APP_URL: ${BOOKING_APP_URL:-http://localhost:3100}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      TSUZURI_AI_MODEL: ${TSUZURI_AI_MODEL:-claude-haiku-5-5}
+      TSUZURI_FAKE_AI: ${TSUZURI_FAKE_AI:-0}
+      # 予約アプリ（Shiori）の BFF が同じ Docker ネットワークから X-Forwarded-For を付けて呼ぶため
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-172.16.0.0/12}
+      SEED_DEMO: ${SEED_DEMO:-1}
+    volumes:
+      - secrets:/app/.secrets
+    ports:
+      - "127.0.0.1:3500:3500"
+    networks:
+      default:
+        aliases:
+          - tsuzuri-app
+
+volumes:
+  db-data:
+  secrets:
+
+networks:
+  default:
+    name: tsuzuri
