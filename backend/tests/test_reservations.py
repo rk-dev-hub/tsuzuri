@@ -1,9 +1,10 @@
 from datetime import timedelta
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from app.core.timezone import jst_today
-from app.models import ReservationStatus, TicketUsage, Visit
+from app.models import NO_CUSTOMER_OVERLAP_CONSTRAINT, Reservation, ReservationStatus, TicketUsage, Visit
 from tests.conftest import day_at, login, tomorrow
 
 
@@ -32,15 +33,67 @@ def test_create_uses_plan_duration_and_flags_first_visit(staff_client, shop):
     assert data["source"] == "phone" and data["is_first_visit"] is True and data["plan_name"] == "10回券"
 
 
-def test_overlap_same_staff_is_409_other_staff_ok(staff_client, shop):
+def test_overlap_same_staff_is_409_other_staff_ok(staff_client, make, shop):
     assert staff_client.post("/api/reservations", json=_body(shop, day_at(tomorrow(), "10:00"))).status_code == 201
-    clash = staff_client.post("/api/reservations", json=_body(shop, day_at(tomorrow(), "10:30")))
+    customer2 = make.customer(shop["store"], name="田中 一郎")
+    other_body = {
+        **_body(shop, day_at(tomorrow(), "10:30"), ticket=make.ticket(customer2, shop["plan"])),
+        "customer_id": str(customer2.id),
+    }
+    clash = staff_client.post("/api/reservations", json=other_body)
     assert clash.status_code == 409
     assert clash.json()["code"] == "overlap"
-    other = staff_client.post("/api/reservations", json=_body(shop, day_at(tomorrow(), "10:30"), staff=shop["staff2"]))
+    other = staff_client.post("/api/reservations", json={**other_body, "staff_id": str(shop["staff2"].id)})
     assert other.status_code == 201
     adjacent = staff_client.post("/api/reservations", json=_body(shop, day_at(tomorrow(), "11:00")))
     assert adjacent.status_code == 201
+
+
+def test_same_customer_cannot_overlap_even_with_other_staff(staff_client, shop):
+    first = staff_client.post("/api/reservations", json=_body(shop, day_at(tomorrow(), "10:00")))
+    assert first.status_code == 201
+    clash = staff_client.post("/api/reservations", json=_body(shop, day_at(tomorrow(), "10:30"), staff=shop["staff2"]))
+    assert clash.status_code == 409
+    assert clash.json()["code"] == "customer_overlap"
+    adjacent = staff_client.post(
+        "/api/reservations", json=_body(shop, day_at(tomorrow(), "11:00"), staff=shop["staff2"])
+    )
+    assert adjacent.status_code == 201
+    # 時間を動かして重ねることもできない
+    moved = staff_client.patch(
+        f"/api/reservations/{adjacent.json()['id']}", json={"start_at": day_at(tomorrow(), "10:30").isoformat()}
+    )
+    assert moved.status_code == 409 and moved.json()["code"] == "customer_overlap"
+    # キャンセルした予約とは重ねてよい
+    assert (
+        staff_client.patch(f"/api/reservations/{first.json()['id']}", json={"status": "cancelled"}).status_code == 200
+    )
+    again = staff_client.post("/api/reservations", json=_body(shop, day_at(tomorrow(), "10:00"), staff=shop["staff2"]))
+    assert again.status_code == 201
+
+
+def test_customer_overlap_is_also_blocked_by_the_database(db, shop):
+    def add(staff, hhmm):
+        start = day_at(tomorrow(), hhmm)
+        db.add(
+            Reservation(
+                store_id=shop["store"].id,
+                customer_id=shop["customer"].id,
+                staff_id=staff.id,
+                customer_ticket_id=shop["ticket"].id,
+                start_at=start,
+                end_at=start + timedelta(hours=1),
+                status="confirmed",
+                source="phone",
+            )
+        )
+        db.commit()
+
+    add(shop["staff"], "10:00")
+    with pytest.raises(IntegrityError) as exc:
+        add(shop["staff2"], "10:30")
+    assert NO_CUSTOMER_OVERLAP_CONSTRAINT in str(exc.value.orig)
+    db.rollback()
 
 
 def test_cannot_reserve_more_than_remaining(staff_client, make, shop):

@@ -25,6 +25,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.session import Base
 
 NO_OVERLAP_CONSTRAINT = "reservations_no_overlap_per_staff"
+NO_CUSTOMER_OVERLAP_CONSTRAINT = "reservations_no_overlap_per_customer"
 
 
 class Role(enum.StrEnum):

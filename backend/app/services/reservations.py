@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.timezone import business_date_of, now_jst
 from app.models import (
+    NO_CUSTOMER_OVERLAP_CONSTRAINT,
     NO_OVERLAP_CONSTRAINT,
     Customer,
     CustomerTicket,
@@ -37,6 +38,8 @@ def commit_or_conflict(db: Session) -> None:
         db.rollback()
         if NO_OVERLAP_CONSTRAINT in str(exc.orig):
             raise ServiceError("同じスタッフの別の予約と時間が重なっています", 409, "overlap") from exc
+        if NO_CUSTOMER_OVERLAP_CONSTRAINT in str(exc.orig):
+            raise ServiceError("このお客様は同じ時間に別の予約があります", 409, "customer_overlap") from exc
         raise
 
 

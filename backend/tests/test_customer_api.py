@@ -64,7 +64,7 @@ def test_other_store_is_404(client, make, shop, sent):
     assert client.get(f"/api/customer/stores/{other.id}", headers=headers).status_code == 404
 
 
-def test_availability_range_and_booking(client, db, shop, sent):
+def test_availability_range_and_booking(client, db, make, shop, sent):
     headers = _token(client, sent)
     store, plan = shop["store"].id, shop["plan"].id
     start, end = jst_today() + timedelta(days=1), jst_today() + timedelta(days=7)
@@ -83,7 +83,7 @@ def test_availability_range_and_booking(client, db, shop, sent):
         params={"from": start.isoformat(), "to": (start + timedelta(days=14)).isoformat(), "ticket_plan_id": str(plan)},
     )
     assert too_long.status_code == 422
-    slot = days[0]["slots"][0]
+    slot = days[1]["slots"][0]  # 翌日の朝一はキャンセル期限（前日）を過ぎていることがあるので 2 日後
     booked = client.post(
         "/api/customer/reservations",
         headers=headers,
@@ -93,13 +93,30 @@ def test_availability_range_and_booking(client, db, shop, sent):
     assert booked.json()["cancellable"] is True
     reservation = db.get(Reservation, booked.json()["id"])
     assert reservation.source == "web"
-    # 同じ枠を 2 人目のスタッフも埋めると、その枠は消える
+    # 同じお客様が同じ時間にもう 1 件は入れられない（担当が別でも）
     again = client.post(
         "/api/customer/reservations",
         headers=headers,
         json={"store_id": str(store), "start_at": slot, "ticket_plan_id": str(plan), "staff_id": None},
     )
-    assert again.status_code == 201
+    assert again.status_code == 409
+    assert again.json()["detail"] == "この時間は予約できません。別の日時をお選びください"
+    # 同じ枠を別のお客様が 2 人目のスタッフで埋めると、その枠は消える
+    other = make.customer(shop["store"], name="田中 一郎", email="ichiro@example.com", phone="090-3333-4444")
+    other_staff = shop["staff2"] if reservation.staff_id == shop["staff"].id else shop["staff"]
+    db.add(
+        Reservation(
+            store_id=store,
+            customer_id=other.id,
+            staff_id=other_staff.id,
+            customer_ticket_id=make.ticket(other, shop["plan"]).id,
+            start_at=reservation.start_at,
+            end_at=reservation.end_at,
+            status="confirmed",
+            source="phone",
+        )
+    )
+    db.commit()
     third = client.post(
         "/api/customer/reservations",
         headers=headers,
@@ -110,7 +127,7 @@ def test_availability_range_and_booking(client, db, shop, sent):
     cancelled = client.post(f"/api/customer/reservations/{booked.json()['id']}/cancel", headers=headers)
     assert cancelled.json()["status"] == "cancelled"
     listed = client.get("/api/customer/reservations", headers=headers).json()
-    assert {r["status"] for r in listed} == {"confirmed", "cancelled"}
+    assert [r["status"] for r in listed] == ["cancelled"]
 
 
 def test_cannot_cancel_someone_elses_reservation(client, make, db, shop, sent):

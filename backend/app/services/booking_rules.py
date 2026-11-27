@@ -173,6 +173,30 @@ def check_overlap(
     return BookingViolation("overlap", "同じスタッフの別の予約と時間が重なっています", 409)
 
 
+def check_customer_overlap(
+    db: Session, customer: Customer, start_at: datetime, end_at: datetime, exclude: uuid.UUID | None = None
+) -> BookingViolation | None:
+    """同じお客様が同じ時間に 2 件入らないようにする。
+
+    予約アプリのアカウントに紐付いていれば、他店舗の顧客レコードの予約も対象にする（同じ人なので）。
+    """
+    same_person = Reservation.customer_id == customer.id
+    if customer.customer_account_id is not None:
+        linked = select(Customer.id).where(Customer.customer_account_id == customer.customer_account_id)
+        same_person = same_person | Reservation.customer_id.in_(linked)
+    stmt = select(Reservation.id).where(
+        same_person,
+        Reservation.status.in_(ACTIVE_STATUSES),
+        Reservation.start_at < end_at,
+        Reservation.end_at > start_at,
+    )
+    if exclude is not None:
+        stmt = stmt.where(Reservation.id != exclude)
+    if db.execute(stmt).first() is None:
+        return None
+    return BookingViolation("customer_overlap", "このお客様は同じ時間に別の予約があります", 409)
+
+
 def check_customer_window(store: Store, start_at: datetime, now: datetime) -> BookingViolation | None:
     settings = booking_settings_of(store.booking_settings)
     if start_at < now + timedelta(minutes=settings.min_lead_minutes):
@@ -227,4 +251,6 @@ def find_violations(
                 check_customer_window(store, start_at, now),
             ]
         checks.append(check_overlap(db, staff.id, start_at, end_at, exclude_reservation_id))
+        if customer is not None:
+            checks.append(check_customer_overlap(db, customer, start_at, end_at, exclude_reservation_id))
     return [violation for violation in checks if violation is not None]

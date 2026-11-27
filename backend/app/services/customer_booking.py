@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.core.timezone import business_date_of, business_day_range
 from app.models import (
+    NO_CUSTOMER_OVERLAP_CONSTRAINT,
     NO_OVERLAP_CONSTRAINT,
     Customer,
     CustomerAccount,
@@ -181,6 +182,10 @@ def create_reservation(
             db.commit()
         except IntegrityError as exc:
             db.rollback()
+            if NO_CUSTOMER_OVERLAP_CONSTRAINT in str(exc.orig):
+                # 同じお客様の別の予約と同時に確定しようとした（別タブからの連打など）。やり直しても同じ
+                logger.info("同じ顧客の予約が同じ時間に重なりました: store=%s start=%s", store.id, start_at)
+                raise ServiceError(SLOT_UNAVAILABLE, status_code=409) from exc
             if NO_OVERLAP_CONSTRAINT not in str(exc.orig):
                 raise
             if staff is not None or attempt == 1:
